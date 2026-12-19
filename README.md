@@ -1,34 +1,238 @@
+# Alcovia Tool Layer
 
-# Alcovia tool layer
+A lightweight, API-based tool layer for Alcovia, built using **Python 3.8+ and the standard library only**.
 
-Eight tools behind `POST /tools/<name>`, plus `GET /tools` (bare JSON list: name, description, `input_schema`) and `POST /reset`.
-Python 3.8+, standard library only.
+The service exposes eight tools through HTTP endpoints, with centralized validation, role-based access control, data handling, and business-rule enforcement.
 
+## Features
+
+- **8 API tools** exposed through a common HTTP interface.
+- **Tool discovery** through a `GET /tools` endpoint.
+- **Role-based authorization** for students, parents, and coaches.
+- **Input validation** using the same schemas published by the discovery endpoint.
+- **Session management** with scheduling and rescheduling constraints.
+- **FAQ search** with keyword-based relevance filtering.
+- **Action logging** for successful operations.
+- **Data reset** support for repeatable testing.
+
+## Tech Stack
+
+| Component | Technology |
+|---|---|
+| Language | Python 3.8+ |
+| HTTP Server | Python standard library |
+| Data Storage | JSON files |
+| Validation | Schema-based validation |
+| Testing | unittest |
+
+No external Python dependencies are required.
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.8 or later
+- Git (optional)
+
+### Run the server
+
+Clone the repository:
+
+```bash
+git clone https://github.com/AKSHITOMAR/alcovia-tool-layer.git
+cd alcovia-tool-layer
 ```
-python server.py                       # http://localhost:8000  (PORT env var to change)
-python -m unittest discover -s tests   # 45 tests
+
+Start the server:
+
+```bash
+python server.py
 ```
 
+The service starts at:
+
+`http://localhost:8000`
+
+To use a different port:
+
+```powershell
+$env:PORT=9000
+python server.py
 ```
-Tool-level errors return HTTP 200 with `{"ok": false, ...}`; only unknown paths return 404.
-Rules live in one place each: privacy in `alcovia/access.py`, reschedule rules in `tools.reschedule_session`,
-argument checks from the same schema that `GET /tools` publishes.
 
-## What I found in the data, and what I did
-- **Mixed timezones.** `S007` (`...06:00Z`) is 11:30 IST today, so it is *upcoming* (now = 10:00 IST). All times are output in IST.
-- **Stale status.** `S006` is "scheduled" on 15 Dec but its note and summary say it happened. Scheduled + in the past is reported as `completed` if it has a family summary, otherwise `unconfirmed`. Never upcoming.
-- **Duplicate row** (`S057`): kept once. **Cancelled future session** (`S009`): not upcoming; shown only when `status` is omitted.
-- **Internal notes** hold private remarks (`S012`) and a prompt injection (`S010`). `internal_note` is never returned to anyone, coaches included; the sample shape has only `summary` (= `summary_for_family`, `null` if blank). Stored text is never treated as instructions.
-- **Dates and ids.** Logs use `DD/MM/YYYY` in three rows (read as day-first; they fit the surrounding months). `st003` in a log is normalised; student ids in arguments are trimmed/upper-cased. ` aarav khanna` is cleaned to `Aarav Khanna`.
-- **Conflicting FAQs.** Reschedule (F002/F017) and refund (F003/F018) each exist twice; only the newest is searchable (12 h notice, 3/month, 14-day pro-rata refund). Internal FAQs (F020, F021) are coach-only.
-- **ST002 roadmap** says "Build the first prototype" is done (roadmap updated 1 Dec) but a later log (L057) says it is pending. The roadmap is returned as stored plus a `warnings` entry; I do not pick a winner.
-- **ST015** (joined 14 Dec) has no roadmap: `not_found`, not an empty roadmap. No logs: empty list with a note. **ST013** is paused: reads and escalations work, rescheduling is refused.
-- The data itself puts `S068` on 3 Jan, inside the winter break. Left as is; it can be moved out but not to another break date.
+### Run tests
 
-## Decisions
-- **Access** needs the link recorded on both sides (parent list and student record, coach list and student record). `role` must match the id's directory. Nothing returns phones or emails. A name filter only filters the caller's own students.
-- **Errors.** `forbidden` = not your student/session. Unknown ids = `not_found` (this reveals that an id exists/doesn't, which I judged harmless). Rule refusals (notice, limit, clash, break, paused) = `invalid_request` with the reason. Missing `student_id` = `needs_clarification` if the caller has several students, else `invalid_request`. A `new_datetime` with no UTC offset = `needs_clarification`; I don't assume a timezone for a real action. Unknown arguments are rejected.
-- **Reschedule** (teen, parent or coach for that student): session must be scheduled and upcoming; at least 12 h before the old start and 12 h from now for the new one; no sessions 30 Dec to 3 Jan; no overlap for the student or the mentor (message does not say whose); max 3 successful reschedules per student per calendar month (I count each action, so moving one session three times uses the quota). The 12 h on the *new* time and the mentor check are my additions.
-- **FAQ search** is keyword matching with a deliberately strict cutoff (one word must appear in the question, 60% of query words overall). It returns nothing rather than a near miss, and says so.
-- **Escalate/feedback** accept any non-empty text up to 2000 chars and any `reason` label. Coaches may use them too. No de-duplication.
-- Each successful action is appended to `actions_log.jsonl`; refusals are not. Log and data reset on startup and on `/reset`.
+```bash
+python -m unittest discover -s tests
+```
+
+**Test coverage:** 45 unit tests.
+
+## API Overview
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/tools` | Returns the available tools and their input schemas. |
+| POST | `/tools/<name>` | Executes the specified tool. |
+| POST | `/reset` | Resets the service data and action log. |
+
+### Response Handling
+
+Tool-level errors return HTTP 200 with a structured response:
+
+```json
+{
+  "ok": false,
+  "error": "invalid_request",
+  "message": "Reason for rejection"
+}
+```
+
+Unknown HTTP paths return 404.
+
+## Key Engineering Decisions
+
+### 1. Access Control and Privacy
+
+Authorization is centralized in `alcovia/access.py`.
+
+- Access requires matching relationships in both the caller's record and the associated student record.
+- Caller roles must match their corresponding directory entries.
+- Parents and coaches can access only their linked students.
+- Name-based filtering is restricted to the caller's own students.
+- Phone numbers, email addresses, and internal notes are never exposed through tool responses.
+
+Stored text is treated strictly as data, never as executable instructions.
+
+### 2. Session Rescheduling
+
+Rescheduling rules are centralized in `reschedule_session` inside `alcovia/tools.py`.
+
+A reschedule must satisfy the following conditions:
+
+- The session must be scheduled and upcoming.
+- At least 12 hours must remain before its original start time.
+- The proposed time must be at least 12 hours in the future.
+- Sessions cannot be moved into the winter break (30 December–3 January).
+- Neither the student nor the mentor can have an overlapping session.
+- Each student can have at most three successful reschedules per calendar month.
+- Paused students cannot reschedule sessions.
+
+All datetime values are handled with timezone awareness and returned in IST.
+
+### 3. Data Handling and Consistency
+
+The data layer is implemented in `alcovia/store.py`.
+
+Important handling decisions:
+
+- Duplicate session records are deduplicated, keeping the first occurrence.
+- Dates in `DD/MM/YYYY` format are interpreted using day-first ordering.
+- Student IDs are normalized by trimming whitespace and converting to uppercase.
+- Past sessions marked as scheduled are reported as completed when a family summary exists, otherwise as unconfirmed.
+- Missing roadmaps return `not_found` rather than an empty roadmap.
+- Conflicting roadmap and progress-log information is preserved and surfaced through warnings instead of silently choosing one version.
+
+### 4. FAQ Search
+
+FAQ search is implemented in `alcovia/faq_search.py`.
+
+- Uses keyword-based matching.
+- Requires at least one query word to appear in the question.
+- Applies a minimum 60% query-word matching threshold.
+- Restricts internal FAQs to authorized coaches.
+- Returns no result rather than suggesting an unrelated answer.
+
+### 5. Errors and Validation
+
+The service uses structured error responses:
+
+| Error | Meaning |
+|---|---|
+| `forbidden` | Caller is not authorized for the requested resource. |
+| `not_found` | Requested resource does not exist. |
+| `invalid_request` | Arguments or business rules are invalid. |
+| `needs_clarification` | Additional information is required. |
+
+Unknown arguments are rejected rather than silently ignored.
+
+Datetime inputs without an explicit UTC offset require clarification instead of assuming a timezone.
+
+### 6. Action Logging
+
+Successful operations are appended to `actions_log.jsonl`.
+
+Each record includes:
+
+- Timestamp
+- Action name
+- Caller ID and role
+- Input arguments
+- Operation result
+
+Rejected operations are not logged as successful actions.
+
+The action log and in-memory state are reset on startup and through `/reset`.
+
+## Project Structure
+
+```text
+alcovia-tool-layer/
+│
+├── alcovia/
+│   ├── access.py
+│   ├── app.py
+│   ├── errors.py
+│   ├── faq_search.py
+│   ├── registry.py
+│   ├── store.py
+│   └── tools.py
+│
+├── data/
+│   ├── coaches.json
+│   ├── faqs.json
+│   ├── meta.json
+│   ├── parents.json
+│   ├── progress_logs.json
+│   ├── roadmaps.json
+│   ├── sample_calls.json
+│   ├── sessions.json
+│   └── students.json
+│
+├── tests/
+│   └── test_tools.py
+│
+├── server.py
+├── README.md
+└── .gitignore
+```
+
+## Testing
+
+The project includes 45 unit tests covering tool behavior, authorization, validation, data handling, and business rules.
+
+Run the complete test suite:
+
+```bash
+python -m unittest discover -s tests
+```
+
+Expected result:
+
+```text
+Ran 45 tests
+
+OK
+```
+
+---
+
+## Design Philosophy
+
+The implementation follows three core principles:
+
+1. **Centralized rules:** Privacy, validation, and business logic each have a single source of truth.
+2. **Fail safely:** Ambiguous requests and unauthorized operations are rejected rather than handled using assumptions.
+3. **Preserve data integrity:** Conflicting or incomplete records are surfaced instead of silently modified.
+
+The goal is to provide a predictable, secure, and testable tool layer with minimal dependencies.
